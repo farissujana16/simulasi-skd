@@ -1,177 +1,367 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   Clock,
   ChevronLeft,
   ChevronRight,
   BookmarkCheck,
-  CheckCircle2,
-  RotateCcw,
   LogOut,
   Flag,
   Sparkles,
 } from "lucide-react";
+import ResultPage from "./ResultPage";
+import {
+  DEFAULT_110_QUESTIONS,
+  cleanExplanationText,
+  sanitizeMathText,
+  sortQuestionsBySummaryOrder,
+} from "../data/questionBuilder";
+import { formatDuration } from "../utils/examAnalysis";
+import { generateAiStudySuggestion } from "../services/geminiService";
+import {
+  EXAM_STORAGE_KEY,
+  readSessionJson,
+  writeSessionJson,
+  removeSessionKey,
+  navigatePath,
+} from "../utils/storage";
 
-function build110Questions() {
-  const questions = [];
-
-  // 1–30: TWK (30 soal)
-  const twkTopics = [
-    "Nasionalisme",
-    "Integritas",
-    "Bela Negara",
-    "Pilar Negara",
-    "Bahasa Negara",
-  ];
-  for (let i = 1; i <= 30; i += 1) {
-    const topic = twkTopics[(i - 1) % twkTopics.length];
-    questions.push({
-      id: i,
-      category: "TWK",
-      topic,
-      prompt: `[TWK · ${topic}] Dalam kehidupan berbangsa dan bernegara, situasi nomor ${i} menuntut sikap yang paling mencerminkan pengamalan nilai kebangsaan secara konsisten. Tindakan manakah yang paling tepat?`,
-      options: [
-        {
-          key: "A",
-          label: `Mengutamakan kepentingan kelompok sendiri pada kasus ke-${i} sebelum mempertimbangkan dampak luas.`,
-        },
-        {
-          key: "B",
-          label: `Menjunjung tinggi prinsip persatuan, keadilan, dan aturan hukum yang berlaku pada kasus ke-${i}.`,
-        },
-        {
-          key: "C",
-          label: `Menghindari keterlibatan pada isu kebangsaan nomor ${i} karena dianggap bukan urusan pribadi.`,
-        },
-        {
-          key: "D",
-          label: `Mengambil keputusan sepihak tanpa mengindahkan musyawarah pada peristiwa ke-${i}.`,
-        },
-        {
-          key: "E",
-          label: `Menunda sikap tegas hingga tekanan publik meningkat pada kasus ke-${i}.`,
-        },
-      ],
-      correctKey: "B",
-      explanation: `Sikap pada butir B paling selaras dengan nilai ${topic} dan kepentingan nasional.`,
-    });
-  }
-
-  // 31–65: TIU (35 soal)
-  const tiuTopics = [
-    "Penalaran Numerik",
-    "Silogisme & Analogi",
-    "Figural & Pola",
-    "Aritmetika & Perbandingan",
-  ];
-  for (let i = 31; i <= 65; i += 1) {
-    const topic = tiuTopics[(i - 31) % tiuTopics.length];
-    const base = (i - 30) * 2;
-    questions.push({
-      id: i,
-      category: "TIU",
-      topic,
-      prompt: `[TIU · ${topic}] Diketahui pola hubungan logis/numerik pada soal ke-${i} mengikuti urutan ${base}, ${base + 4}, ${base + 8}, ${base + 12}, ... Nilai atau simpulan berikutnya yang paling tepat adalah...`,
-      options: [
-        { key: "A", label: `Hasil/simpulan A (${base + 14})` },
-        { key: "B", label: `Hasil/simpulan B (${base + 15})` },
-        { key: "C", label: `Hasil/simpulan C (${base + 16})` },
-        { key: "D", label: `Hasil/simpulan D (${base + 18})` },
-        { key: "E", label: `Hasil/simpulan E (${base + 20})` },
-      ],
-      correctKey: "C",
-      explanation: `Selisih tetap +4 pada setiap langkah menghasilkan ${base + 16}.`,
-    });
-  }
-
-  // 66–110: TKP (45 soal, skor 1–5 per opsi)
-  const tkpTopics = [
-    "Pelayanan Publik",
-    "Jejaring Kerja",
-    "Sosial Budaya",
-    "Teknologi Informasi & Komunikasi",
-    "Profesionalisme",
-    "Anti Radikalisme",
-  ];
-  for (let i = 66; i <= 110; i += 1) {
-    const topic = tkpTopics[(i - 66) % tkpTopics.length];
-    questions.push({
-      id: i,
-      category: "TKP",
-      topic,
-      prompt: `[TKP · ${topic}] Di lingkungan kerja atau masyarakat, kamu menghadapi dinamika pada situasi ke-${i} yang membutuhkan respons cepat, terukur, dan berintegritas. Langkah yang paling tepat kamu lakukan adalah...`,
-      options: [
-        {
-          key: "A",
-          label:
-            "Menangani inti masalah secara konstruktif, komunikatif, dan tetap mengikuti prosedur yang berlaku.",
-        },
-        {
-          key: "B",
-          label:
-            "Membantu sebatas tugas rutin lalu menyerahkan sisanya tanpa koordinasi lanjutan.",
-        },
-        {
-          key: "C",
-          label:
-            "Menunggu arahan berulang kali meskipun langkah awal sudah jelas.",
-        },
-        {
-          key: "D",
-          label:
-            "Mengeluhkan kendala yang muncul sebelum mencoba mencari alternatif solusi.",
-        },
-        {
-          key: "E",
-          label:
-            "Mengabaikan situasi tersebut karena sedang fokus pada pekerjaan lain.",
-        },
-      ],
-      tkpScores: { A: 5, B: 4, C: 3, D: 2, E: 1 },
-      correctKey: "A",
-      explanation: `Opsi A menunjukkan kualitas terbaik (skor 5) untuk aspek ${topic}.`,
-    });
-  }
-
-  return questions;
+function cleanInlineText(text = "", isExplanation = false) {
+  const base = isExplanation
+    ? cleanExplanationText(text)
+    : sanitizeMathText(text);
+  return String(base)
+    .replace(/@@[A-Z0-9_]+@@/gi, "")
+    .replace(/^\[[^\]]+\]\s*/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .trim();
 }
 
-const DEFAULT_110_QUESTIONS = build110Questions();
-
-function formatDuration(totalSeconds) {
-  const safe = Math.max(0, totalSeconds);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-
-  if (hrs > 0) {
-    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+function parseHtmlTableToGrid(tableHtml = "", isExplanation = false) {
+  if (typeof window === "undefined" || typeof DOMParser === "undefined") {
+    return null;
   }
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+
+  const doc = new DOMParser().parseFromString(tableHtml, "text/html");
+  const tableEl = doc.querySelector("table");
+  if (!tableEl) return null;
+
+  const trList = [...tableEl.querySelectorAll("tr")];
+  if (trList.length === 0) return null;
+
+  const mapRow = (tr) =>
+    [...tr.children]
+      .filter((el) => ["TH", "TD"].includes(el.tagName))
+      .map((cell) => cleanInlineText(cell.textContent || "", isExplanation));
+
+  const hasTh =
+    trList[0].querySelector("th") !== null ||
+    tableEl.querySelector("thead") !== null;
+
+  if (hasTh && trList.length >= 2) {
+    return {
+      headers: mapRow(trList[0]),
+      rows: trList
+        .slice(1)
+        .map(mapRow)
+        .filter((r) => r.some((c) => c !== "")),
+    };
+  }
+
+  return {
+    headers: null,
+    rows: trList.map(mapRow).filter((r) => r.some((c) => c !== "")),
+  };
+}
+
+function parseBracketMatrixToGrid(text = "", isExplanation = false) {
+  const match = text.match(/\[([^\]]+)\]/);
+  if (!match) return null;
+
+  const rawItems = match[1]
+    .split(",")
+    .map((item) => cleanInlineText(item, isExplanation))
+    .filter((item) => item !== "");
+
+  const hasTarget = rawItems.some((item) => {
+    const u = item.trim().toUpperCase();
+    return u === "X" || u === "?" || u === "..." || u === "…";
+  });
+
+  let cols = 0;
+  if (rawItems.length === 9) cols = 3;
+  else if (rawItems.length === 4) cols = 2;
+  else if (rawItems.length === 6 && hasTarget) cols = 3;
+  else if (hasTarget && rawItems.length >= 4 && rawItems.length % 3 === 0) {
+    cols = 3;
+  }
+
+  if (!cols) return null;
+
+  const rows = [];
+  for (let i = 0; i < rawItems.length; i += cols) {
+    rows.push(rawItems.slice(i, i + cols));
+  }
+
+  const leadingText = text.slice(0, match.index).replace(/:\s*$/, "").trim();
+  const trailingText = text.slice(match.index + match[0].length).trim();
+
+  return {
+    leadingText,
+    trailingText,
+    headers: null,
+    rows,
+  };
+}
+
+export function parseTextAndTables(rawText = "", options = {}) {
+  const isExplanation = Boolean(options?.isExplanation);
+
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return [{ type: "text", content: "" }];
+  }
+
+  const normalized = rawText.replace(/\r\n/g, "\n").trim();
+  const parts = normalized.split(/(<table\b[^>]*>[\s\S]*?<\/table>)/gi);
+  const blocks = [];
+
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+
+    if (/^<table\b[^>]*>[\s\S]*?<\/table>$/i.test(trimmed)) {
+      const grid = parseHtmlTableToGrid(trimmed, isExplanation);
+      if (grid && grid.rows.length > 0) {
+        blocks.push({
+          type: "table",
+          headers: grid.headers,
+          rows: grid.rows,
+        });
+        continue;
+      }
+    }
+
+    const cleanedText = cleanInlineText(trimmed, isExplanation);
+    if (!cleanedText) continue;
+
+    const bracketMatrix = parseBracketMatrixToGrid(cleanedText, isExplanation);
+    if (bracketMatrix && bracketMatrix.rows.length >= 2) {
+      if (bracketMatrix.leadingText) {
+        blocks.push({
+          type: "text",
+          content: bracketMatrix.leadingText,
+        });
+      }
+      blocks.push({
+        type: "table",
+        headers: bracketMatrix.headers,
+        rows: bracketMatrix.rows,
+      });
+      if (bracketMatrix.trailingText) {
+        blocks.push({
+          type: "text",
+          content: bracketMatrix.trailingText,
+        });
+      }
+      continue;
+    }
+
+    blocks.push({
+      type: "text",
+      content: cleanedText,
+    });
+  }
+
+  return blocks.length > 0
+    ? blocks
+    : [{ type: "text", content: cleanInlineText(normalized, isExplanation) }];
+}
+
+function HtmlQuestionTable({ headers = null, rows = [] }) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  return (
+    <div className="inline-block max-w-full overflow-x-auto rounded-xl border border-stone-200/90 bg-white shadow-2xs my-2 align-top">
+      <table className="w-auto text-center border-collapse font-mono text-xs sm:text-sm">
+        {Array.isArray(headers) && headers.length > 0 && (
+          <thead className="bg-stone-100 text-stone-800 border-b border-stone-200">
+            <tr>
+              {headers.map((h, idx) => (
+                <th
+                  key={`th-${idx}`}
+                  className="py-2.5 px-5 min-w-[3.5rem] whitespace-nowrap font-semibold border-r last:border-r-0 border-stone-200/80"
+                >
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+        )}
+        <tbody className="divide-y divide-stone-200/80">
+          {rows.map((row, rIdx) => (
+            <tr key={`tr-${rIdx}`} className="hover:bg-amber-500/5">
+              {row.map((cell, cIdx) => {
+                const val = String(cell ?? "").trim();
+                const isHighlight =
+                  val.toUpperCase() === "X" ||
+                  val === "..." ||
+                  val === "…" ||
+                  val === "?";
+
+                return (
+                  <td
+                    key={`td-${rIdx}-${cIdx}`}
+                    className={`py-2.5 px-5 min-w-[3.5rem] whitespace-nowrap border-r last:border-r-0 border-stone-200/80 ${
+                      isHighlight
+                        ? "font-bold text-teal-800 bg-teal-500/10"
+                        : "text-stone-800"
+                    }`}
+                  >
+                    {cell}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function RichTextWithTables({
+  text = "",
+  tableData = null,
+  compact = false,
+  isExplanation = false,
+}) {
+  const blocks = useMemo(
+    () => parseTextAndTables(text, { isExplanation }),
+    [text, isExplanation],
+  );
+
+  return (
+    <div className={compact ? "space-y-2" : "space-y-3.5"}>
+      {blocks.map((block, index) => {
+        if (block.type === "table") {
+          return (
+            <HtmlQuestionTable
+              key={`tbl-${index}`}
+              headers={block.headers}
+              rows={block.rows}
+            />
+          );
+        }
+
+        return (
+          <Fragment key={`txt-${index}`}>
+            <p
+              className={
+                compact
+                  ? "text-xs sm:text-sm text-stone-800 leading-relaxed whitespace-pre-line"
+                  : "text-base sm:text-lg leading-relaxed text-stone-800 font-medium whitespace-pre-line"
+              }
+            >
+              {block.content}
+            </p>
+          </Fragment>
+        );
+      })}
+
+      {tableData?.rows?.length > 0 && (
+        <HtmlQuestionTable headers={tableData.headers} rows={tableData.rows} />
+      )}
+    </div>
+  );
 }
 
 export default function ExamPage({
   user,
   onLogout,
+  onFinishedChange,
   questions = DEFAULT_110_QUESTIONS,
-  durationSeconds = 110 * 60,
+  durationSeconds = 100 * 60,
 }) {
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [draftAnswers, setDraftAnswers] = useState({});
-  const [savedAnswers, setSavedAnswers] = useState({});
-  const [saveToast, setSaveToast] = useState("");
-  const [secondsLeft, setSecondsLeft] = useState(durationSeconds);
-  const [isFinished, setIsFinished] = useState(false);
-  const [finishReason, setFinishReason] = useState(null);
+  const orderedQuestions = useMemo(() => {
+    const source =
+      Array.isArray(questions) && questions.length > 0
+        ? questions
+        : DEFAULT_110_QUESTIONS;
+    return sortQuestionsBySummaryOrder(source);
+  }, [questions]);
 
-  const currentQuestion = questions[currentIndex];
+  const savedSession = useMemo(
+    () => readSessionJson(EXAM_STORAGE_KEY, null),
+    [],
+  );
+
+  const [currentIndex, setCurrentIndex] = useState(() => {
+    const idx = savedSession?.currentIndex ?? 0;
+    return idx >= 0 && idx < orderedQuestions.length ? idx : 0;
+  });
+  const [draftAnswers, setDraftAnswers] = useState(
+    savedSession?.draftAnswers ?? {},
+  );
+  const [savedAnswers, setSavedAnswers] = useState(
+    savedSession?.savedAnswers ?? {},
+  );
+  const [saveToast, setSaveToast] = useState("");
+  const [secondsLeft, setSecondsLeft] = useState(
+    typeof savedSession?.secondsLeft === "number"
+      ? savedSession.secondsLeft
+      : durationSeconds,
+  );
+  const [isFinished, setIsFinished] = useState(
+    Boolean(savedSession?.isFinished),
+  );
+  const [finishReason, setFinishReason] = useState(
+    savedSession?.finishReason ?? null,
+  );
+  const [aiSuggestion, setAiSuggestion] = useState(null);
+
+  const currentQuestion = orderedQuestions[currentIndex] || orderedQuestions[0];
+
+  const answeredCount = useMemo(
+    () => Object.keys(savedAnswers).length,
+    [savedAnswers],
+  );
+
+  useEffect(() => {
+    const targetPath = isFinished ? "/result" : "/exam";
+    navigatePath(targetPath);
+    onFinishedChange?.(isFinished);
+  }, [isFinished, onFinishedChange]);
+
+  useEffect(() => {
+    if (!savedSession?.isFinished && window.location.pathname === "/result") {
+      navigatePath("/exam", { replace: true });
+    }
+  }, [savedSession?.isFinished]);
+
+  useEffect(() => {
+    writeSessionJson(EXAM_STORAGE_KEY, {
+      currentIndex,
+      draftAnswers,
+      savedAnswers,
+      secondsLeft,
+      isFinished,
+      finishReason,
+    });
+  }, [
+    currentIndex,
+    draftAnswers,
+    savedAnswers,
+    secondsLeft,
+    isFinished,
+    finishReason,
+  ]);
 
   useEffect(() => {
     if (isFinished) return;
 
-    const interval = setInterval(() => {
+    const timer = setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
-          clearInterval(interval);
+          clearInterval(timer);
           setIsFinished(true);
           setFinishReason("timeout");
           return 0;
@@ -180,61 +370,81 @@ export default function ExamPage({
       });
     }, 1000);
 
-    return () => clearInterval(interval);
+    return () => clearInterval(timer);
   }, [isFinished]);
 
+  useEffect(() => {
+    if (!isFinished || aiSuggestion) return;
+
+    let cancelled = false;
+    const elapsed = Math.max(0, durationSeconds - secondsLeft);
+    const avgSec = answeredCount > 0 ? Math.round(elapsed / answeredCount) : 0;
+
+    generateAiStudySuggestion({
+      totalScore: answeredCount * 5,
+      maxPossibleScore: orderedQuestions.length * 5,
+      avgSecondsPerQuestion: avgSec,
+      weakestTopics: [],
+      lostFromWrong: 0,
+      lostFromUnanswered:
+        Math.max(0, orderedQuestions.length - answeredCount) * 5,
+    })
+      .then((suggestion) => {
+        if (!cancelled && suggestion) {
+          setAiSuggestion(suggestion);
+        }
+      })
+      .catch(() => {
+        // Fallback deterministik di ResultPage tetap berjalan otomatis jika gagal
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isFinished,
+    aiSuggestion,
+    durationSeconds,
+    secondsLeft,
+    answeredCount,
+    orderedQuestions.length,
+  ]);
+
   const handleSelectOption = (optionKey) => {
-    if (isFinished) return;
+    if (isFinished || !currentQuestion) return;
     setSaveToast("");
-    setDraftAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: optionKey,
-    }));
+    setDraftAnswers((prev) => ({ ...prev, [currentQuestion.id]: optionKey }));
   };
 
   const handleSaveAnswer = () => {
-    if (isFinished) return;
+    if (isFinished || !currentQuestion) return;
     const chosen =
       draftAnswers[currentQuestion.id] ?? savedAnswers[currentQuestion.id];
     if (!chosen) {
       setSaveToast("Pilih salah satu opsi dulu sebelum menyimpan.");
       return;
     }
-
-    setSavedAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: chosen,
-    }));
+    setSavedAnswers((prev) => ({ ...prev, [currentQuestion.id]: chosen }));
     setSaveToast(`Jawaban nomor ${currentQuestion.id} tersimpan.`);
   };
 
   const goToIndex = (nextIdx) => {
-    if (nextIdx < 0 || nextIdx >= questions.length) return;
+    if (nextIdx < 0 || nextIdx >= orderedQuestions.length) return;
     setSaveToast("");
     setCurrentIndex(nextIdx);
   };
 
   const handleNext = () => {
+    if (!currentQuestion) return;
     const chosen = draftAnswers[currentQuestion.id];
     if (chosen && savedAnswers[currentQuestion.id] !== chosen) {
-      setSavedAnswers((prev) => ({
-        ...prev,
-        [currentQuestion.id]: chosen,
-      }));
+      setSavedAnswers((prev) => ({ ...prev, [currentQuestion.id]: chosen }));
     }
     goToIndex(currentIndex + 1);
   };
 
-  const handlePrev = () => {
-    goToIndex(currentIndex - 1);
-  };
-
-  const handleFinishManual = () => {
-    setIsFinished(true);
-    setFinishReason("manual");
-  };
-
   const handleRestart = () => {
+    removeSessionKey(EXAM_STORAGE_KEY);
     setCurrentIndex(0);
     setDraftAnswers({});
     setSavedAnswers({});
@@ -242,218 +452,27 @@ export default function ExamPage({
     setSecondsLeft(durationSeconds);
     setIsFinished(false);
     setFinishReason(null);
+    setAiSuggestion(null);
+    navigatePath("/exam");
   };
-
-  const summary = useMemo(() => {
-    let answeredCount = 0;
-    let totalScore = 0;
-    let maxPossibleScore = 0;
-
-    const byCategory = {
-      TWK: { score: 0, max: 0, answered: 0, total: 0 },
-      TIU: { score: 0, max: 0, answered: 0, total: 0 },
-      TKP: { score: 0, max: 0, answered: 0, total: 0 },
-    };
-
-    const details = questions.map((q) => {
-      const userAns = savedAnswers[q.id] || null;
-      if (userAns) answeredCount += 1;
-
-      if (!byCategory[q.category]) {
-        byCategory[q.category] = { score: 0, max: 0, answered: 0, total: 0 };
-      }
-      byCategory[q.category].total += 1;
-      byCategory[q.category].max += 5;
-      if (userAns) byCategory[q.category].answered += 1;
-
-      maxPossibleScore += 5;
-
-      if (q.category === "TKP" && q.tkpScores) {
-        const pts = userAns ? (q.tkpScores[userAns] ?? 0) : 0;
-        totalScore += pts;
-        byCategory[q.category].score += pts;
-        return { ...q, userAns, pts, maxPts: 5 };
-      }
-
-      const isCorrect = userAns === q.correctKey;
-      const pts = isCorrect ? 5 : 0;
-      totalScore += pts;
-      byCategory[q.category].score += pts;
-      return { ...q, userAns, pts, maxPts: 5, isCorrect };
-    });
-
-    return {
-      answeredCount,
-      unansweredCount: questions.length - answeredCount,
-      totalScore,
-      maxPossibleScore,
-      byCategory,
-      details,
-    };
-  }, [questions, savedAnswers]);
 
   if (isFinished) {
     return (
-      <div className="relative min-h-screen overflow-hidden bg-[#f7f4ee] text-stone-900 px-4 sm:px-8 py-8">
-        <div className="pointer-events-none absolute -top-24 left-10 h-96 w-96 rounded-full bg-teal-300/25 blur-3xl" />
-        <div className="pointer-events-none absolute bottom-0 right-10 h-96 w-96 rounded-full bg-amber-300/30 blur-3xl" />
-
-        <div className="relative z-10 max-w-5xl mx-auto space-y-6">
-          <div className="rounded-[2rem] bg-white/85 backdrop-blur-xl border border-white shadow-[0_20px_60px_-15px_rgba(28,25,23,0.12)] p-6 sm:p-9">
-            <div className="flex flex-wrap items-start justify-between gap-4 pb-6 border-b border-stone-200/80">
-              <div>
-                <span className="inline-flex items-center gap-2 rounded-full bg-teal-900/10 text-teal-900 px-3.5 py-1 text-xs font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {finishReason === "timeout"
-                    ? "Waktu Habis — Tes Otomatis Diselesaikan"
-                    : "Sesi Tes Selesai"}
-                </span>
-                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mt-3">
-                  Hasil Latihan SKD ({questions.length} Soal)
-                </h1>
-                <p className="text-sm text-stone-500 mt-1">
-                  Peserta:{" "}
-                  <span className="font-medium text-stone-700">
-                    {user?.username}
-                  </span>{" "}
-                  · Sisa waktu:{" "}
-                  <span className="font-mono">
-                    {formatDuration(secondsLeft)}
-                  </span>
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleRestart}
-                  className="inline-flex items-center gap-2 rounded-full bg-stone-900 hover:bg-teal-800 text-[#f7f4ee] px-4 py-2.5 text-xs font-medium transition cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Ulangi Tes</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white/70 hover:bg-white px-4 py-2.5 text-xs font-medium text-stone-700 transition cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Keluar</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 my-6">
-              <div className="rounded-2xl bg-[#f7f4ee] border border-stone-200/70 p-4">
-                <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
-                  Total Skor
-                </p>
-                <p className="text-3xl font-bold text-teal-900 mt-1">
-                  {summary.totalScore}{" "}
-                  <span className="text-sm font-normal text-stone-500">
-                    / {summary.maxPossibleScore}
-                  </span>
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-[#f7f4ee] border border-stone-200/70 p-4">
-                <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
-                  Soal Terjawab
-                </p>
-                <p className="text-3xl font-bold text-stone-900 mt-1">
-                  {summary.answeredCount}{" "}
-                  <span className="text-sm font-normal text-stone-500">
-                    / {questions.length}
-                  </span>
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-[#f7f4ee] border border-stone-200/70 p-4">
-                <p className="text-xs font-mono uppercase tracking-wider text-stone-500">
-                  Belum Terjawab
-                </p>
-                <p className="text-3xl font-bold text-amber-700 mt-1">
-                  {summary.unansweredCount}
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-7">
-              {["TWK", "TIU", "TKP"].map((cat) => {
-                const info = summary.byCategory[cat];
-                return (
-                  <div
-                    key={cat}
-                    className="rounded-2xl border border-stone-200/80 bg-white/70 px-4 py-3 flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-mono text-xs font-bold text-teal-900">
-                        {cat}
-                      </span>
-                      <p className="text-xs text-stone-500">
-                        Terjawab {info.answered}/{info.total}
-                      </p>
-                    </div>
-                    <span className="font-mono text-base font-bold text-stone-900">
-                      {info.score}{" "}
-                      <span className="text-xs font-normal text-stone-400">
-                        / {info.max}
-                      </span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="space-y-3">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500">
-                Rincian Jawaban ({questions.length} Nomor)
-              </h2>
-              <div className="max-h-[420px] overflow-y-auto pr-1.5 space-y-2.5">
-                {summary.details.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl border border-stone-200/80 bg-white/75 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="font-mono font-bold px-2 py-0.5 rounded bg-stone-900 text-[#f7f4ee]">
-                          No. {item.id}
-                        </span>
-                        <span className="font-mono font-semibold text-teal-800 bg-teal-500/10 px-2 py-0.5 rounded">
-                          {item.category}
-                        </span>
-                        <span className="text-stone-500">{item.topic}</span>
-                      </div>
-                      <p className="text-sm text-stone-800 line-clamp-2">
-                        {item.prompt}
-                      </p>
-                      <p className="text-xs text-stone-500">
-                        Jawabanmu:{" "}
-                        <span className="font-semibold text-stone-800">
-                          {item.userAns ?? "Kosong"}
-                        </span>{" "}
-                        · Kunci/Terbaik:{" "}
-                        <span className="font-semibold text-teal-800">
-                          {item.correctKey}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div className="shrink-0 text-right">
-                      <span className="inline-block font-mono text-sm font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-800">
-                        +{item.pts} poin
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <ResultPage
+        user={user}
+        questions={orderedQuestions}
+        savedAnswers={savedAnswers}
+        secondsLeft={secondsLeft}
+        durationSeconds={durationSeconds}
+        finishReason={finishReason}
+        aiSuggestion={aiSuggestion}
+        onRestart={handleRestart}
+        onLogout={onLogout}
+      />
     );
   }
+
+  if (!currentQuestion) return null;
 
   const isCriticalTime = secondsLeft <= 60;
   const activeSelection =
@@ -462,7 +481,7 @@ export default function ExamPage({
     null;
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[#f7f4ee] text-stone-900 px-4 sm:px-6 lg:px-8 py-6 selection:bg-amber-200">
+    <div className="relative min-h-screen overflow-hidden bg-[#f7f4ee] text-stone-900 px-4 sm:px-6 lg:px-8 py-5 selection:bg-amber-200">
       <div className="pointer-events-none absolute -top-28 -left-24 h-96 w-96 rounded-full bg-amber-300/30 blur-3xl" />
       <div className="pointer-events-none absolute top-1/2 -right-28 h-96 w-96 rounded-full bg-teal-300/25 blur-3xl" />
 
@@ -471,7 +490,7 @@ export default function ExamPage({
           <div className="flex items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-stone-900/5 px-3 py-1 text-xs font-medium text-stone-700">
               <Sparkles className="w-3.5 h-3.5 text-teal-700" />
-              <span>Simulasi CAT SKD · {questions.length} Soal</span>
+              <span>Simulasi CAT SKD · {orderedQuestions.length} Soal</span>
             </span>
             <span className="text-xs text-stone-500 hidden sm:inline">
               Peserta:{" "}
@@ -492,13 +511,12 @@ export default function ExamPage({
         </header>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* KOLOM KIRI */}
           <section className="lg:col-span-9 rounded-[2rem] bg-white/85 backdrop-blur-xl border border-white shadow-[0_20px_60px_-15px_rgba(28,25,23,0.1)] p-6 sm:p-8 flex flex-col justify-between min-h-[540px]">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 pb-5 border-b border-stone-200/70">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-bold px-3 py-1 rounded-full bg-stone-900 text-[#f7f4ee]">
-                    Soal #{currentQuestion.id} / {questions.length}
+                    Soal #{currentQuestion.id} / {orderedQuestions.length}
                   </span>
                   <span className="font-mono text-xs font-semibold px-2.5 py-1 rounded-full bg-teal-700/10 text-teal-900">
                     {currentQuestion.category}
@@ -519,9 +537,10 @@ export default function ExamPage({
               </div>
 
               <div className="mt-6">
-                <p className="text-base sm:text-lg leading-relaxed text-stone-800 font-medium">
-                  {currentQuestion.prompt}
-                </p>
+                <RichTextWithTables
+                  text={currentQuestion.prompt}
+                  tableData={currentQuestion.tableData}
+                />
               </div>
 
               <div className="mt-6 space-y-3">
@@ -547,9 +566,9 @@ export default function ExamPage({
                       >
                         {opt.key}
                       </span>
-                      <span className="text-sm sm:text-[15px] leading-snug text-stone-800 pt-0.5">
-                        {opt.label}
-                      </span>
+                      <div className="text-sm sm:text-[15px] leading-snug text-stone-800 pt-0.5 flex-1">
+                        <RichTextWithTables text={opt.label} compact />
+                      </div>
                     </button>
                   );
                 })}
@@ -566,7 +585,7 @@ export default function ExamPage({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
-                  onClick={handlePrev}
+                  onClick={() => goToIndex(currentIndex - 1)}
                   disabled={currentIndex === 0}
                   className="inline-flex items-center gap-1.5 rounded-full border border-stone-300 bg-white/80 hover:bg-white disabled:opacity-40 disabled:pointer-events-none px-4 py-2.5 text-sm font-medium text-stone-700 transition cursor-pointer"
                 >
@@ -586,7 +605,7 @@ export default function ExamPage({
                 <button
                   type="button"
                   onClick={handleNext}
-                  disabled={currentIndex === questions.length - 1}
+                  disabled={currentIndex === orderedQuestions.length - 1}
                   className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 hover:bg-teal-800 disabled:opacity-40 disabled:pointer-events-none px-5 py-2.5 text-sm font-medium text-[#f7f4ee] transition cursor-pointer"
                 >
                   <span>Selanjutnya</span>
@@ -596,7 +615,6 @@ export default function ExamPage({
             </div>
           </section>
 
-          {/* KOLOM KANAN: Card Countdown & Grid No Soal Ringkas dengan Area Scroll Lebih Panjang */}
           <aside className="lg:col-span-3 w-full max-w-[270px] mx-auto lg:mx-0 lg:ml-auto space-y-4">
             <div
               className={`rounded-[1.5rem] border p-4 backdrop-blur-xl transition-colors ${
@@ -631,7 +649,7 @@ export default function ExamPage({
                   Daftar Nomor
                 </h2>
                 <span className="font-mono text-[11px] text-stone-500">
-                  {summary.answeredCount}/{questions.length}
+                  {answeredCount}/{orderedQuestions.length}
                 </span>
               </div>
 
@@ -650,20 +668,14 @@ export default function ExamPage({
                 </span>
               </div>
 
-              {/* 5 Kolom + Scrollable Lebih Panjang + Persegi Kecil + Gap Sama */}
               <div className="max-h-88 overflow-y-auto pr-1">
                 <div className="grid grid-cols-5 gap-1.5 p-1">
-                  {questions.map((q, idx) => {
+                  {orderedQuestions.map((q, idx) => {
                     const isAnswered = Boolean(savedAnswers[q.id]);
                     const isCurrent = idx === currentIndex;
-
-                    let colorClass =
-                      "bg-stone-100/90 text-stone-700 border border-stone-200 hover:bg-stone-200/70";
-                    if (isAnswered) {
-                      colorClass =
-                        "bg-teal-700 text-white border border-teal-800 hover:bg-teal-800";
-                    }
-
+                    const colorClass = isAnswered
+                      ? "bg-teal-700 text-white border border-teal-800 hover:bg-teal-800"
+                      : "bg-stone-100/90 text-stone-700 border border-stone-200 hover:bg-stone-200/70";
                     const activeRing = isCurrent
                       ? "ring-2 ring-amber-500 ring-offset-1 ring-offset-white"
                       : "";
@@ -685,7 +697,10 @@ export default function ExamPage({
               <div className="pt-2.5 border-t border-stone-200/70">
                 <button
                   type="button"
-                  onClick={handleFinishManual}
+                  onClick={() => {
+                    setIsFinished(true);
+                    setFinishReason("manual");
+                  }}
                   className="w-full inline-flex items-center justify-center gap-1.5 rounded-full bg-rose-700 hover:bg-rose-800 text-white font-semibold py-2 px-3 text-xs transition cursor-pointer"
                 >
                   <Flag className="w-3.5 h-3.5" />
